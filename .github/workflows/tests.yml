@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Install sing-box
+        shell: pwsh
+        run: |
+          $version = '1.13.12'
+          $archive = "sing-box-$version-windows-amd64.zip"
+          $destination = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest "https://github.com/SagerNet/sing-box/releases/download/v$version/$archive" -OutFile $destination
+          $expected = 'e93fc531134eb1beb4efa3c74990a24e48456098a31c03b60d5ddf17f223cf98'
+          if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected sing-box archive checksum.'
+          }
+          Expand-Archive -LiteralPath $destination -DestinationPath $env:RUNNER_TEMP
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SING_BOX=$env:RUNNER_TEMP/sing-box-$version-windows-amd64/sing-box.exe"
+      - name: Run loopback integration tests
+        shell: pwsh
+        run: |
+          $env:CURL = "$env:SystemRoot/System32/curl.exe"
+          python -B -m unittest discover -s tests -v

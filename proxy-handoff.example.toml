@@ -1,0 +1,15 @@
+[listener]
+port = 17894
+control_port = 17895
+
+[probe]
+url = "https://example.com/"
+expected_status = [200]
+timeout_seconds = 6
+# ca_file = "private-ca.pem"
+
+[upstreams.primary]
+url = "http://127.0.0.1:7890"
+
+[upstreams.backup]
+url = "socks5://127.0.0.1:10808"
