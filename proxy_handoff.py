@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 LOOPBACK = "127.0.0.1"
 GROUP = "handoff"
+WAITING = "waiting"
 CONTROL_ERRORS = (OSError, http.client.HTTPException, RuntimeError)
 
 
@@ -70,6 +71,14 @@ class ProbeResult:
 class SwitchResult:
     applied: bool
     detail: str
+
+
+def route_tag(name):
+    return WAITING if name is None else f"upstream-{name}"
+
+
+def route_label(name):
+    return name if name is not None else "waiting for an upstream"
 
 
 def validated_port(value):
@@ -162,15 +171,15 @@ class Relay:
         self.secret = secrets.token_urlsafe(32)
 
     def engine_config(self, initial):
-        outbounds = []
+        outbounds = [{"type": "block", "tag": WAITING}]
         for name, upstream in self.config.upstreams.items():
             entry = {"type": "http" if upstream.scheme == "http" else "socks",
-                     "tag": f"upstream-{name}", "server": upstream.host, "server_port": upstream.port}
+                     "tag": route_tag(name), "server": upstream.host, "server_port": upstream.port}
             if upstream.scheme == "socks5":
                 entry["version"] = "5"
             outbounds.append(entry)
         outbounds.append({
-            "type": "selector", "tag": GROUP, "default": f"upstream-{initial}",
+            "type": "selector", "tag": GROUP, "default": route_tag(initial),
             "outbounds": [entry["tag"] for entry in outbounds],
             "interrupt_exist_connections": False,
         })
@@ -201,7 +210,8 @@ class Relay:
             conn.close()
 
     def selected(self):
-        return self.api(f"/proxies/{GROUP}")["now"].removeprefix("upstream-")
+        tag = self.api(f"/proxies/{GROUP}")["now"]
+        return None if tag == WAITING else tag.removeprefix("upstream-")
 
     def connections(self):
         counts = {name: 0 for name in self.config.upstreams}
@@ -218,9 +228,9 @@ class Relay:
         previous = self.selected()
         before = probe(self.curl, self.config.upstreams[target], self.config.probe)
         if not before.ok:
-            return SwitchResult(False, f"{target}: {before.stage}, {before.detail}. Current: {previous}.")
+            return SwitchResult(False, f"{target}: {before.stage}, {before.detail}. Current: {route_label(previous)}.")
         try:
-            self.api(f"/proxies/{GROUP}", {"name": f"upstream-{target}"})
+            self.api(f"/proxies/{GROUP}", {"name": route_tag(target)})
             if self.selected() != target:
                 raise RuntimeError("The controller did not confirm the new route.")
             after = probe(self.curl, self.config.endpoint, self.config.probe)
@@ -228,17 +238,17 @@ class Relay:
                 raise RuntimeError(f"{after.stage}: {after.detail}")
         except (*CONTROL_ERRORS, subprocess.TimeoutExpired) as error:
             try:
-                self.api(f"/proxies/{GROUP}", {"name": f"upstream-{previous}"})
+                self.api(f"/proxies/{GROUP}", {"name": route_tag(previous)})
                 if self.selected() != previous:
                     raise RuntimeError("The controller reported an unexpected route.")
             except CONTROL_ERRORS as rollback_error:
-                return SwitchResult(False, f"Could not confirm rollback to {previous}. {rollback_error}")
-            return SwitchResult(False, f"Rolled back to {previous}. {error}")
+                return SwitchResult(False, f"Could not confirm rollback to {route_label(previous)}. {rollback_error}")
+            return SwitchResult(False, f"Rolled back to {route_label(previous)}. {error}")
         return SwitchResult(True, f"Selected {target}.")
 
     @contextmanager
     def run(self, initial):
-        if initial not in self.config.upstreams:
+        if initial is not None and initial not in self.config.upstreams:
             raise ValueError(f"Unknown upstream: {initial}")
         with tempfile.TemporaryDirectory(prefix="proxy-handoff-") as directory:
             path = Path(directory) / "sing-box.json"
@@ -310,15 +320,26 @@ def show_probe(name, result):
     print(f"{name}: [{result.stage}] {result.detail}")
 
 
-def serve(relay, initial):
-    direct = probe(relay.curl, relay.config.upstreams[initial], relay.config.probe)
-    if not direct.ok:
-        raise RuntimeError(f"Initial upstream {initial}: {direct.stage}, {direct.detail}")
-    with relay.run(initial):
-        result = probe(relay.curl, relay.config.endpoint, relay.config.probe)
-        if not result.ok:
-            raise RuntimeError(f"Relay startup probe: {result.stage}, {result.detail}")
-        print(f"Ready at {relay.config.endpoint.url}. Commands: switch NAME, status, doctor, quit.")
+def initial_route(relay, preferred):
+    for name in dict.fromkeys([preferred, *relay.config.upstreams]):
+        result = relay.switch(name)
+        if result.applied:
+            return name
+        print(result.detail)
+    return None
+
+
+def serve(relay, preferred):
+    shortcuts = {str(index): name for index, name in enumerate(relay.config.upstreams, start=1)}
+    commands = "Commands: switch NAME, " + "/".join(shortcuts) + ", status, doctor, quit."
+    with relay.run(None):
+        selected = initial_route(relay, preferred)
+        if selected is None:
+            print(f"Listening at {relay.config.endpoint.url}. Start an upstream, then select it.")
+        else:
+            print(f"Ready at {relay.config.endpoint.url}. Selected {selected}.")
+        print("Shortcuts: " + ", ".join(f"{key} = {name}" for key, name in shortcuts.items()))
+        print(commands)
         while True:
             words = input("handoff> ").split()
             if words == ["quit"]:
@@ -326,8 +347,10 @@ def serve(relay, initial):
             try:
                 if len(words) == 2 and words[0] == "switch":
                     print(relay.switch(words[1]).detail)
+                elif len(words) == 1 and words[0] in shortcuts:
+                    print(relay.switch(shortcuts[words[0]]).detail)
                 elif words == ["status"]:
-                    print(f"Selected: {relay.selected()}")
+                    print(f"Selected: {route_label(relay.selected())}")
                     for name, count in relay.connections().items():
                         print(f"{name}: {count} open connection(s)")
                 elif words == ["doctor"]:
@@ -335,7 +358,7 @@ def serve(relay, initial):
                     for name, upstream in relay.config.upstreams.items():
                         show_probe(name, probe(relay.curl, upstream, relay.config.probe))
                 elif words:
-                    print("Commands: switch NAME, status, doctor, quit.")
+                    print(commands)
             except (*CONTROL_ERRORS, subprocess.TimeoutExpired) as error:
                 print(f"Command failed. Relay still running. {error}")
 
@@ -348,7 +371,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="show proxy settings and check each upstream")
     serve_parser = commands.add_parser("serve", help="run the interactive local relay")
-    serve_parser.add_argument("--initial", help="initial upstream name")
+    serve_parser.add_argument("--initial", help="preferred upstream at startup, if reachable")
     args = parser.parse_args()
     try:
         config = load_config(args.config)

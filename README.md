@@ -32,13 +32,18 @@ Copy-Item proxy-handoff.example.toml proxy-handoff.toml
    overwriting your system proxy while using the relay.
 2. Run `python proxy_handoff.py doctor`. Then run
    `python proxy_handoff.py serve --initial primary` and keep the terminal open.
+   The preferred upstream is tried first, followed by the other configured
+   upstreams. If none passes, the relay still listens and waits for you to start
+   and select an upstream. It blocks traffic while waiting. Wait for `Ready`
+   or a successful switch before pointing an application at it.
 3. Point the application at `http://127.0.0.1:17894`. If it uses the Windows
    system proxy, enter `127.0.0.1` and `17894` in Windows' manual proxy settings.
    Restart applications that read proxy settings only at startup.
-4. At the relay prompt, type `switch backup` to switch or `status` to view open
+4. At the relay prompt, type `switch backup` or `2` to select the second
+   configured upstream, or `status` to view open
    connection counts reported by the relay. Before stopping the old route, let
    active work finish and check that its reported count is zero. Use
-   `switch primary` to return.
+   `switch primary` or `1` to return.
 
 Before typing `quit`, restore the application's previous proxy setting if it
 still needs network access. Proxy Handoff does not change Windows settings.

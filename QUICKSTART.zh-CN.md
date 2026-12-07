@@ -33,13 +33,13 @@ python proxy_handoff.py doctor
 python proxy_handoff.py serve --initial primary
 ```
 
-如果 sing-box 不在 PATH 中，用 `python proxy_handoff.py --sing-box "C:/工具/sing-box.exe" serve --initial primary`。启动后保持窗口打开。
+如果 sing-box 不在 PATH 中，用 `python proxy_handoff.py --sing-box "C:/工具/sing-box.exe" serve --initial primary`。启动后保持窗口打开。`--initial primary` 指定首选线路。首选线路不可用时，工具会尝试其他已配置的线路。若都不可用，窗口会显示 `Listening`，入口保持监听并阻断流量。此时启动一个代理，再在窗口里选择它即可。
 
 ## 3. 让应用只连一个端口
 
-优先在应用里配置 HTTP 代理 `127.0.0.1:17894`。对于读取 Windows 系统代理的应用，在 **设置 → 网络和 Internet → 代理 → 手动设置代理** 填地址 `127.0.0.1`、端口 `17894`。如果应用只在启动时读取代理设置，需要在首次配置后彻底退出并重新打开一次。
+等工具显示 `Ready` 或切换成功后，再在应用里配置 HTTP 代理 `127.0.0.1:17894`。对于读取 Windows 系统代理的应用，在 **设置 → 网络和 Internet → 代理 → 手动设置代理** 填地址 `127.0.0.1`、端口 `17894`。如果应用只在启动时读取代理设置，需要在首次配置后彻底退出并重新打开一次。
 
-在代理工具窗口输入 `switch backup` 或 `switch primary` 切换。用 `status` 查看转发器报告的连接数。等正在进行的任务完成，并确认旧代理的报告数为零，再退出旧代理软件。退出工具前，如果应用还需要上网，请先把代理设置改回原来的值。
+在代理工具窗口输入 `switch backup` 或 `2` 切到第二条线路，输入 `switch primary` 或 `1` 切回第一条。数字按配置文件顺序对应各线路，窗口启动时会列出对应关系。用 `status` 查看转发器报告的连接数。等正在进行的任务完成，并确认旧代理的报告数为零，再退出旧代理软件。退出工具前，如果应用还需要上网，请先把代理设置改回原来的值。
 
 ## 针对 Codex 排查
 

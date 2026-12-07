@@ -1,6 +1,8 @@
 from contextlib import contextmanager
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 import http.client
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from proxy_handoff import Config, Probe, Relay, Upstream, load_config, probe
+from proxy_handoff import Config, Probe, Relay, Upstream, initial_route, load_config, probe, serve
 
 
 def free_ports(count):
@@ -73,7 +75,7 @@ def serve_tls(conn, tls, identity):
 
 
 @contextmanager
-def proxy_server(identity, tls, behavior="serve"):
+def proxy_server(identity, tls, behavior="serve", port=0):
     class Proxy(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -100,7 +102,7 @@ def proxy_server(identity, tls, behavior="serve"):
 
     stopped = threading.Event()
     used = threading.Event()
-    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
+    with ThreadingHTTPServer(("127.0.0.1", port), Proxy) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -209,6 +211,46 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(probe(self.curl, upstream, self.check).stage, "proxy")
         with proxy_server("x", self.tls, "stall") as upstream:
             self.assertEqual(probe(self.curl, upstream, self.check).stage, "https-timeout")
+
+    def test_startup_chooses_the_backup_when_the_preferred_upstream_is_offline(self):
+        self.assertIsNotNone(self.sing_box, "set SING_BOX or add sing-box to PATH")
+        relay_port, control_port, offline = free_ports(3)
+        with socks5_server("B", self.tls) as backup:
+            config = Config(relay_port, control_port, self.check, {
+                "primary": Upstream("http", "127.0.0.1", offline), "backup": backup,
+            })
+            with Relay(config, self.sing_box, self.curl).run(None) as relay:
+                self.assertEqual(initial_route(relay, "primary"), "backup")
+                with tunnel(relay_port, self.cert) as conn:
+                    self.assertEqual(reply(conn), (200, b"B"))
+
+    def test_starts_without_an_upstream_and_switches_when_one_comes_online(self):
+        self.assertIsNotNone(self.sing_box, "set SING_BOX or add sing-box to PATH")
+        port, control, first, second = free_ports(4)
+        config = Config(port, control, self.check, {
+            "primary": Upstream("http", "127.0.0.1", first),
+            "backup": Upstream("http", "127.0.0.1", second),
+        })
+        with Relay(config, self.sing_box, self.curl).run(None) as relay:
+            self.assertIsNone(initial_route(relay, "primary"))
+            self.assertIsNone(relay.selected())
+            self.assertFalse(probe(self.curl, config.endpoint, self.check).ok)
+            self.assertFalse(relay.switch("backup").applied)
+            with proxy_server("B", self.tls, port=second):
+                self.assertTrue(relay.switch("backup").applied)
+                with tunnel(port, self.cert) as conn:
+                    self.assertEqual(reply(conn), (200, b"B"))
+
+    def test_interactive_number_shortcuts_switch_between_configured_upstreams(self):
+        self.assertIsNotNone(self.sing_box, "set SING_BOX or add sing-box to PATH")
+        port, control = free_ports(2)
+        with proxy_server("A", self.tls) as alpha, socks5_server("B", self.tls) as beta:
+            config = Config(port, control, self.check, {"alpha": alpha, "beta": beta})
+            output = io.StringIO()
+            with patch("builtins.input", side_effect=["2", "1", "quit"]), redirect_stdout(output):
+                serve(Relay(config, self.sing_box, self.curl), "alpha")
+            self.assertIn("Selected beta.", output.getvalue())
+            self.assertIn("Selected alpha.", output.getvalue())
 
     def test_switches_both_directions_and_preserves_established_tls_connections(self):
         self.assertIsNotNone(self.sing_box, "set SING_BOX or add sing-box to PATH")
